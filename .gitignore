@@ -1,0 +1,11 @@
+.aws/
+credentials
+
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.usage.json
+
+*.zip
+__pycache__/
