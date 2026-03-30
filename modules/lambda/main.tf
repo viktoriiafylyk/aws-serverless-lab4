@@ -63,6 +63,11 @@ resource "aws_iam_role_policy" "lambda_permissions" {
         # ДОДАНО: Дозвіл на запис архівних файлів у S3
         Action   = ["s3:PutObject"]
         Resource = "${var.archive_bucket_arn}/*"
+      }, 
+      {
+        Effect   = "Allow"
+        Action   = ["comprehend:DetectSentiment"]
+        Resource = "*" # Comprehend зазвичай не потребує специфічного ARN для цього методу
       }
     ]
   })

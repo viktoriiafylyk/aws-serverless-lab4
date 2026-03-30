@@ -38,10 +38,13 @@ resource "aws_lambda_permission" "api_gw" {
   action        = "lambda:InvokeFunction"
   function_name = var.lambda_function_name
   principal     = "apigateway.amazonaws.com"
-
-  # ВИПРАВЛЕНО: У методичці вказано /prod/GET, але ми використовуємо $default стадію
-  # та хочемо мати доступ до всіх методів (ANY)
   source_arn = "${aws_apigatewayv2_api.http_api.execution_arn}/*/*"
+}
+# Новий маршрут для аналізу
+resource "aws_apigatewayv2_route" "analysis_route" {
+  api_id    = aws_apigatewayv2_api.http_api.id
+  route_key = "GET /archive/{id}/analysis"
+  target    = "integrations/${aws_apigatewayv2_integration.lambda_integration.id}"
 }
 
 output "api_endpoint" {

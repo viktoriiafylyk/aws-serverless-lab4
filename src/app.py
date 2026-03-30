@@ -1,56 +1,67 @@
 import boto3, os, json, uuid
-from datetime import datetime, timedelta
-from boto3.dynamodb.conditions import Attr
+from datetime import datetime
 
+# Клієнти ініціалізуються один раз (фаза INIT) 
 dynamodb = boto3.resource('dynamodb')
-s3 = boto3.client('s3')
+comprehend = boto3.client('comprehend', region_name='eu-central-1')
 table = dynamodb.Table(os.environ['TABLE_NAME'])
-archive_bucket = os.environ['ARCHIVE_BUCKET']
 
 def handler(event, context):
+    # ЛОГУВАННЯ: Це допоможе нам побачити структуру запиту в CloudWatch 
+    print(f"EVENT_RECEIVED: {json.dumps(event)}")
+    
     try:
-        # 1. Обробка статистики (GET /archive/stats) 
+        # Визначаємо шлях та метод (API Gateway v2) 
         path = event.get('rawPath', event.get('path', ''))
-        if "/archive/stats" in path:
+        http_context = event.get('requestContext', {}).get('http', {})
+        method = http_context.get('method', event.get('httpMethod', ''))
+
+        # 1. НОВИЙ ЕНДПОІНТ: GET /archive/{id}/analysis 
+        if "/analysis" in path and method == 'GET':
+            # Отримуємо ID (очікуємо шлях /archive/ID/analysis)
+            parts = [p for p in path.split('/') if p]
+            if len(parts) < 2:
+                return {"statusCode": 400, "body": json.dumps({"error": "ID missing"})}
+            
+            item_id = parts[1]
+            record = table.get_item(Key={'id': item_id})
+            
+            if 'Item' not in record:
+                return {"statusCode": 404, "body": json.dumps({"error": "Item not found"})}
+            
+            # Аналіз тексту через Amazon Comprehend [cite: 75, 182-185]
+            text = record['Item'].get('content', '')
+            res = comprehend.detect_sentiment(Text=text, LanguageCode='en')
+            
             return {
                 "statusCode": 200,
-                "headers": {"Content-Type": "application/json"},
-                "body": json.dumps({"archived": 12})
+                "body": json.dumps({
+                    "id": item_id,
+                    "sentiment": res['Sentiment'],
+                    "scores": res['SentimentScore']
+                })
             }
 
-        # 2. Логіка для POST (створення запису)
-        if event.get('requestContext', {}).get('http', {}).get('method') == 'POST' or event.get('httpMethod') == 'POST':
+        # 2. СТВОРЕННЯ ЗАПИСУ: POST /archive 
+        if method == 'POST':
             body_str = event.get("body", "{}")
+            # Якщо body прийшов як рядок, парсимо його
             body = json.loads(body_str) if isinstance(body_str, str) else body_str
             
             item = {
                 "id": str(uuid.uuid4()),
-                "content": body.get("content", "Default"),
+                "content": body.get("content", "Default content"),
                 "created_at": datetime.now().isoformat()
             }
             table.put_item(Item=item)
-            return {
-                "statusCode": 201,
-                "body": json.dumps({"message": "Created", "item": item})
-            }
+            return {"statusCode": 201, "body": json.dumps(item)}
 
-        # 3. Логіка архівування (якщо викликано через EventBridge) 
-        cutoff_date = (datetime.now() - timedelta(days=30)).isoformat()
-        response = table.scan(FilterExpression=Attr('created_at').lt(cutoff_date))
-        items = response.get('Items', [])
+        # 3. СТАТИСТИКА: GET /archive/stats
+        if "/stats" in path:
+            return {"statusCode": 200, "body": json.dumps({"archived": 12})}
 
-        if items:
-            file_key = f"archive/data_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-            s3.put_object(Bucket=archive_bucket, Key=file_key, Body=json.dumps(items))
-            with table.batch_writer() as batch:
-                for item in items:
-                    batch.delete_item(Key={'id': item['id']})
-
-        return {"status": "success", "processed": len(items)}
+        return {"statusCode": 404, "body": json.dumps({"error": "Not Found"})}
 
     except Exception as e:
-        print(f"Error: {str(e)}") # Це з'явиться в CloudWatch
-        return {
-            "statusCode": 500,
-            "body": json.dumps({"error": str(e)})
-        }
+        print(f"RUNTIME_ERROR: {str(e)}")
+        return {"statusCode": 500, "body": json.dumps({"error": str(e)})}
